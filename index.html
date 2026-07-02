@@ -1,0 +1,980 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Effect Mesh Generator | エフェクトメッシュ生成ツール</title>
+<script src="https://unpkg.com/three@0.156.0/build/three.module.js" type="importmap-shim"></script>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.156.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.156.0/examples/jsm/"
+  }
+}
+</script>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #1e1e1e; color: #e0e0e0; overflow: hidden; height: 100vh; }
+#app { display: flex; width: 100%; height: 100vh; }
+#viewport { flex: 1; position: relative; background: linear-gradient(135deg, #1a1a1a, #2d2d2d); }
+#viewport canvas { display: block; }
+#uv-overlay { position: absolute; top: 0; right: 0; width: 50%; height: 100%; display: none; pointer-events: none; }
+#polygon-count { position: absolute; bottom: 12px; left: 12px; font-size: 12px; color: #888; background: rgba(0,0,0,0.6); padding: 4px 8px; border-radius: 4px; display: none; }
+#control-panel { width: 300px; min-width: 280px; background: #252525; border-left: 1px solid #404040; overflow-y: auto; box-shadow: -2px 0 10px rgba(0,0,0,0.5); padding: 16px; }
+#control-panel h2 { font-size: 14px; margin-bottom: 12px; color: #00ff88; border-bottom: 1px solid #333; padding-bottom: 8px; }
+.control-group { margin-bottom: 10px; }
+.control-group label { display: block; font-size: 11px; color: #aaa; margin-bottom: 3px; }
+.control-group input[type="range"] { width: calc(100% - 45px); height: 4px; -webkit-appearance: none; background: #444; border-radius: 2px; outline: none; cursor: pointer; vertical-align: middle; }
+.control-group input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: #00ff88; cursor: pointer; }
+.control-group .value { display: inline-block; width: 40px; text-align: right; font-size: 11px; color: #888; vertical-align: middle; }
+.control-group select { width: 100%; background: #333; color: #e0e0e0; border: 1px solid #555; padding: 5px 8px; border-radius: 4px; font-size: 12px; }
+.toggle-row { display: flex; align-items: center; justify-content: space-between; }
+.toggle-row span { font-size: 11px; color: #aaa; }
+.toggle-btn { background: #333; border: 1px solid #555; color: #aaa; padding: 3px 10px; border-radius: 3px; font-size: 11px; cursor: pointer; transition: all 0.15s; }
+.toggle-btn:hover { border-color: #00ff88; }
+.toggle-btn.active { background: #00ff88; color: #111; border-color: #00ff88; font-weight: 600; }
+.export-section { margin-top: 16px; padding-top: 12px; border-top: 1px solid #333; }
+.export-section h3 { font-size: 12px; color: #00ff88; margin-bottom: 8px; }
+.export-btn { width: 100%; padding: 8px; background: #00ff88; color: #111; border: none; border-radius: 4px; font-weight: 600; cursor: pointer; font-size: 12px; margin-bottom: 6px; }
+.export-btn:hover { background: #00cc6a; }
+.export-btn:disabled { background: #444; color: #666; cursor: not-allowed; }
+.lang-switch { display: flex; gap: 4px; margin-bottom: 12px; }
+.lang-btn { flex: 1; padding: 4px; background: #333; border: 1px solid #555; color: #aaa; border-radius: 3px; font-size: 11px; cursor: pointer; }
+.lang-btn.active { background: #00ff88; color: #111; border-color: #00ff88; }
+.inline-toggles { display: flex; gap: 4px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="viewport">
+    <div id="polygon-count"></div>
+  </div>
+  <div id="control-panel"></div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ============================================================
+// MESH GENERATORS
+// ============================================================
+
+const ARC_VERTICAL_OFFSET = 1.5;
+
+function generateSlashMesh(divisions, widthDivisions, thickness, length, curve, topCurve, taper, endTaper, twist, spread, liftDirection = 1, crossMesh = false) {
+  if (endTaper === undefined) endTaper = taper;
+  const geometry = new THREE.BufferGeometry();
+  const lengthSegments = Math.max(1, Math.floor(divisions));
+  const widthSegments = Math.max(1, Math.floor(widthDivisions));
+  const centerPoints = [];
+  const halfLength = length / 2;
+  const sideArcAngle = THREE.MathUtils.clamp(curve / 2, 0, 1) * Math.PI;
+  const tubeAmount = THREE.MathUtils.clamp(topCurve / 2, 0, 1);
+  const taperAmount = THREE.MathUtils.clamp(taper, 0, 1);
+  const endTaperAmount = THREE.MathUtils.clamp(endTaper, 0, 1);
+  const spreadAmount = Math.max(0, spread);
+
+  for (let i = 0; i <= lengthSegments; i++) {
+    const t = i / lengthSegments;
+    const sidePoint = getArcPoint(t, halfLength, sideArcAngle);
+    centerPoints.push(new THREE.Vector3(0, sidePoint.y, sidePoint.offset));
+  }
+
+  const vertices = [];
+  const uvs = [];
+  const surfaceCount = crossMesh ? 2 : 1;
+
+  for (let surfaceIndex = 0; surfaceIndex < surfaceCount; surfaceIndex++) {
+    for (let i = 0; i <= lengthSegments; i++) {
+      const lengthIndex = surfaceIndex === 0 ? i : lengthSegments - i;
+      const centerPoint = centerPoints[lengthIndex];
+      const widthDirection = new THREE.Vector3(1, 0, 0);
+      const tangent = getCenterlineTangent(centerPoints, lengthIndex);
+      const normalDirection = getSurfaceNormal(widthDirection, tangent);
+      const u = lengthIndex / lengthSegments;
+      const uvU = i / lengthSegments;
+      const twistRotation = new THREE.Quaternion().setFromAxisAngle(tangent, (u - 0.5) * Math.PI * twist);
+      const twistedWidthDirection = widthDirection.clone().applyQuaternion(twistRotation);
+      const twistedNormalDirection = normalDirection.clone().applyQuaternion(twistRotation);
+      const surfaceWidthDirection = surfaceIndex === 0 ? twistedWidthDirection : twistedNormalDirection;
+      const surfaceNormalDirection = surfaceIndex === 0 ? twistedNormalDirection : getSurfaceNormal(surfaceWidthDirection, tangent);
+      const taperProfile = getSlashTaperProfile(u, taperAmount, endTaperAmount);
+      const currentThickness = thickness * taperProfile * (1 + spreadAmount * u);
+      const tubeRadius = currentThickness / 2;
+
+      for (let j = 0; j <= widthSegments; j++) {
+        const v = j / widthSegments;
+        const tubeAngle = v * Math.PI;
+        const flatWidthOffset = (1 - v * 2) * tubeRadius;
+        const tubeWidthOffset = Math.cos(tubeAngle) * tubeRadius;
+        const widthOffset = THREE.MathUtils.lerp(flatWidthOffset, tubeWidthOffset, tubeAmount);
+        const tubeProfile = Math.sin(tubeAngle);
+        const vertex = centerPoint.clone().addScaledVector(surfaceWidthDirection, widthOffset);
+        vertex.addScaledVector(surfaceNormalDirection, tubeProfile * tubeRadius * tubeAmount * liftDirection);
+        vertices.push(vertex.x, vertex.y, vertex.z);
+        uvs.push(surfaceIndex === 0 ? uvU : 1 - uvU, surfaceIndex === 0 ? 1 - v : v);
+      }
+    }
+  }
+
+  const indices = [];
+  const rowStride = widthSegments + 1;
+  const surfaceStride = rowStride * (lengthSegments + 1);
+
+  for (let surfaceIndex = 0; surfaceIndex < surfaceCount; surfaceIndex++) {
+    const surfaceOffset = surfaceIndex * surfaceStride;
+    for (let i = 0; i < lengthSegments; i++) {
+      for (let j = 0; j < widthSegments; j++) {
+        const a = surfaceOffset + i * rowStride + j;
+        const b = a + 1;
+        const c = surfaceOffset + (i + 1) * rowStride + j;
+        const d = c + 1;
+        indices.push(a, c, b);
+        indices.push(b, c, d);
+      }
+    }
+  }
+
+  geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(vertices), 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
+  geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(indices), 1));
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+function getSlashTaperProfile(u, startTaper, endTaper) {
+  const startProfile = Math.sin(THREE.MathUtils.clamp(u * 2, 0, 1) * Math.PI * 0.5);
+  const endProfile = Math.sin(THREE.MathUtils.clamp((1 - u) * 2, 0, 1) * Math.PI * 0.5);
+  const startWidthScale = THREE.MathUtils.lerp(1 - startTaper, 1, startProfile);
+  const endWidthScale = THREE.MathUtils.lerp(1 - endTaper, 1, endProfile);
+  return Math.max(0.001, Math.min(startWidthScale, endWidthScale));
+}
+
+function getArcPoint(t, halfLength, arcAngle) {
+  if (arcAngle <= 0.0001) return { y: THREE.MathUtils.lerp(-halfLength, halfLength, t), offset: 0 };
+  const halfArcAngle = arcAngle / 2;
+  const radius = halfLength / Math.sin(halfArcAngle);
+  const angle = THREE.MathUtils.lerp(-halfArcAngle, halfArcAngle, t);
+  const centerOffset = -radius * Math.cos(halfArcAngle);
+  return { y: radius * Math.sin(angle), offset: radius * Math.cos(angle) + centerOffset };
+}
+
+function getCenterlineTangent(points, index) {
+  const previous = points[Math.max(index - 1, 0)];
+  const next = points[Math.min(index + 1, points.length - 1)];
+  return next.clone().sub(previous).normalize();
+}
+
+function getSurfaceNormal(widthDirection, tangent) {
+  const normal = new THREE.Vector3().crossVectors(widthDirection, tangent);
+  if (normal.lengthSq() < 0.000001) return new THREE.Vector3(0, 0, 1);
+  return normal.normalize();
+}
+
+// --- Grid Geometry Utilities ---
+function createGridGeometry(lengthSegments, widthSegments, createVertex, surfaceCount = 1) {
+  const uRows = [];
+  for (let i = 0; i <= lengthSegments; i++) uRows.push(i / lengthSegments);
+  return createGridGeometryFromURows(uRows, widthSegments, createVertex, surfaceCount);
+}
+
+function createGridGeometryFromURows(uRows, widthSegments, createVertex, surfaceCount = 1) {
+  const geometry = new THREE.BufferGeometry();
+  const vertices = [], uvs = [];
+  const lengthSegments = uRows.length - 1;
+
+  for (let surfaceIndex = 0; surfaceIndex < surfaceCount; surfaceIndex++) {
+    for (let i = 0; i < uRows.length; i++) {
+      const rowIndex = surfaceIndex === 0 ? i : lengthSegments - i;
+      const u = uRows[rowIndex];
+      const uvU = uRows[i];
+      for (let j = 0; j <= widthSegments; j++) {
+        const v = j / widthSegments;
+        const vertex = createVertex(u, v, rowIndex, j, surfaceIndex);
+        vertices.push(vertex.x, vertex.y, vertex.z);
+        uvs.push(surfaceIndex === 0 ? uvU : 1 - uvU, surfaceIndex === 0 ? 1 - v : v);
+      }
+    }
+  }
+
+  const indices = [];
+  const rowStride = widthSegments + 1;
+  const surfaceStride = rowStride * (lengthSegments + 1);
+
+  for (let surfaceIndex = 0; surfaceIndex < surfaceCount; surfaceIndex++) {
+    const surfaceOffset = surfaceIndex * surfaceStride;
+    for (let i = 0; i < lengthSegments; i++) {
+      for (let j = 0; j < widthSegments; j++) {
+        const a = surfaceOffset + i * rowStride + j;
+        const b = a + 1;
+        const c = surfaceOffset + (i + 1) * rowStride + j;
+        const d = c + 1;
+        indices.push(a, c, b);
+        indices.push(b, c, d);
+      }
+    }
+  }
+
+  geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(vertices), 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
+  geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(indices), 1));
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+// --- Helper functions ---
+function getSegmentCounts(params) {
+  return { lengthSegments: Math.max(1, Math.floor(params.divisions)), widthSegments: Math.max(1, Math.floor(params.widthDivisions)) };
+}
+function getCurveAmount(params) { return THREE.MathUtils.clamp(params.curve / 2, 0, 1); }
+function getTopCurveAmount(params) { return THREE.MathUtils.clamp(params.topCurve / 2, 0, 1); }
+function getTaperedWidth(params, u) { return params.thickness * getTaperProfile(params, u); }
+function getTaperProfile(params, u) {
+  const startTaper = THREE.MathUtils.clamp(params.taper, 0, 1);
+  const endTaper = THREE.MathUtils.clamp(params.endTaper ?? params.taper, 0, 1);
+  const startProfile = Math.sin(THREE.MathUtils.clamp(u * 2, 0, 1) * Math.PI * 0.5);
+  const endProfile = Math.sin(THREE.MathUtils.clamp((1 - u) * 2, 0, 1) * Math.PI * 0.5);
+  const startWidthScale = THREE.MathUtils.lerp(1 - startTaper, 1, startProfile);
+  const endWidthScale = THREE.MathUtils.lerp(1 - endTaper, 1, endProfile);
+  return Math.max(0.001, Math.min(startWidthScale, endWidthScale));
+}
+function getSeededPhaseOffset(seed) { return Math.floor(seed) * 0.17320508075688773; }
+function getPolylineTangent(points, index) {
+  const previous = points[Math.max(index - 1, 0)];
+  const next = points[Math.min(index + 1, points.length - 1)];
+  return next.clone().sub(previous).normalize();
+}
+function getPlanarSideDirection(tangent) {
+  const s = new THREE.Vector3(-tangent.y, tangent.x, 0);
+  if (s.lengthSq() < 0.000001) return new THREE.Vector3(1, 0, 0);
+  return s.normalize();
+}
+function getHorizontalRadialDirection(point) {
+  const r = new THREE.Vector3(point.x, 0, point.z);
+  if (r.lengthSq() < 0.000001) return new THREE.Vector3(1, 0, 0);
+  return r.normalize();
+}
+function getSurfaceSideDirection(tangent, preferredDirection) {
+  const tc = preferredDirection.dot(tangent);
+  const s = preferredDirection.clone().addScaledVector(tangent, -tc);
+  if (s.lengthSq() < 0.000001) return getPlanarSideDirection(tangent);
+  return s.normalize();
+}
+function getSideDirectionForSurfaceNormal(tangent, surfaceNormalDirection) {
+  const s = new THREE.Vector3().crossVectors(surfaceNormalDirection, tangent);
+  if (s.lengthSq() < 0.000001) return getPlanarSideDirection(tangent);
+  return s.normalize();
+}
+function getSurfaceNormalDirection(tangent, sideDirection) {
+  const n = new THREE.Vector3().crossVectors(tangent, sideDirection);
+  if (n.lengthSq() < 0.000001) return new THREE.Vector3(0, 0, 1);
+  return n.normalize();
+}
+function getSignedNoise(index, channelSeed, shapeSeed) {
+  const value = Math.sin((index + 1) * channelSeed + shapeSeed * 12.9898) * 43758.5453123;
+  return (value - Math.floor(value)) * 2 - 1;
+}
+
+// --- Ribbon ---
+function generateRibbonMesh(params, liftDirection = 1, crossMesh = false) {
+  const { lengthSegments, widthSegments } = getSegmentCounts(params);
+  const halfLength = params.length / 2;
+  const curveAmount = getCurveAmount(params);
+  const sideOffset = curveAmount * params.length * 0.3;
+  const liftAmount = getTopCurveAmount(params);
+  const spreadAmount = Math.max(0, params.spread);
+  const waveCount = Math.max(1, params.waveCount);
+  const waveOffset = getSeededPhaseOffset(params.seed);
+  const centerPoints = [];
+  for (let i = 0; i <= lengthSegments; i++) {
+    const u = i / lengthSegments;
+    const amplitudeScale = 1 + spreadAmount * u;
+    const x = Math.sin((u - 0.5) * Math.PI * waveCount + waveOffset) * sideOffset * amplitudeScale;
+    const y = THREE.MathUtils.lerp(-halfLength, halfLength, u);
+    centerPoints.push(new THREE.Vector3(x, y, 0));
+  }
+  return createGridGeometry(lengthSegments, widthSegments, (u, v, i, _j, surfaceIndex) => {
+    const tangent = getPolylineTangent(centerPoints, i);
+    const sideDirection = getPlanarSideDirection(tangent);
+    const normalDirection = getSurfaceNormalDirection(tangent, sideDirection);
+    const twistRotation = new THREE.Quaternion().setFromAxisAngle(tangent, (u - 0.5) * Math.PI * params.twist);
+    const twistedSideDirection = sideDirection.clone().applyQuaternion(twistRotation);
+    const twistedNormalDirection = normalDirection.clone().applyQuaternion(twistRotation);
+    const surfaceSideDirection = surfaceIndex === 0 ? twistedSideDirection : twistedNormalDirection;
+    const surfaceNormalDir = surfaceIndex === 0 ? twistedNormalDirection : getSurfaceNormalDirection(tangent, surfaceSideDirection);
+    const currentWidth = getTaperedWidth(params, u);
+    const vertex = centerPoints[i].clone().addScaledVector(surfaceSideDirection, (v - 0.5) * currentWidth);
+    vertex.addScaledVector(surfaceNormalDir, Math.sin(Math.PI * v) * currentWidth * 0.5 * liftAmount * liftDirection);
+    return vertex;
+  }, crossMesh ? 2 : 1);
+}
+
+// --- Lightning Ribbon ---
+function generateLightningRibbonMesh(params, liftDirection = 1, crossMesh = false) {
+  const { lengthSegments, widthSegments } = getSegmentCounts(params);
+  const halfLength = params.length / 2;
+  const curveAmount = getCurveAmount(params);
+  const liftAmount = getTopCurveAmount(params) * liftDirection;
+  const depthAmount = Math.max(0, params.spread);
+  const bendCount = Math.max(2, Math.round(params.waveCount * 2));
+  const sideAmplitude = params.length * THREE.MathUtils.lerp(0.03, 0.22, curveAmount);
+  const depthAmplitude = params.length * 0.08 * depthAmount;
+  const noiseSeed = Math.floor(params.seed);
+  const anchorPoints = [], centerPoints = [];
+  for (let i = 0; i <= bendCount; i++) {
+    const u = i / bendCount;
+    const endFade = Math.sin(Math.PI * u);
+    const x = getSignedNoise(i, 19.73, noiseSeed) * sideAmplitude * endFade;
+    const z = getSignedNoise(i, 47.11, noiseSeed) * depthAmplitude * endFade;
+    const y = THREE.MathUtils.lerp(-halfLength, halfLength, u);
+    anchorPoints.push(new THREE.Vector3(x, y, z));
+  }
+  for (let i = 0; i <= lengthSegments; i++) {
+    const u = i / lengthSegments;
+    const scaledU = u * bendCount;
+    const anchorIndex = Math.min(Math.floor(scaledU), bendCount - 1);
+    const segmentU = scaledU - anchorIndex;
+    centerPoints.push(anchorPoints[anchorIndex].clone().lerp(anchorPoints[anchorIndex + 1], segmentU));
+  }
+  return createGridGeometry(lengthSegments, widthSegments, (u, v, i, _j, surfaceIndex) => {
+    const tangent = getPolylineTangent(centerPoints, i);
+    const sideDirection = getPlanarSideDirection(tangent);
+    const normalDirection = getSurfaceNormalDirection(tangent, sideDirection);
+    const twistRotation = new THREE.Quaternion().setFromAxisAngle(tangent, (u - 0.5) * Math.PI * params.twist);
+    const twistedSideDirection = sideDirection.clone().applyQuaternion(twistRotation);
+    const twistedNormalDirection = normalDirection.clone().applyQuaternion(twistRotation);
+    const surfaceSideDirection = surfaceIndex === 0 ? twistedSideDirection : twistedNormalDirection;
+    const surfaceNormalDir = surfaceIndex === 0 ? twistedNormalDirection : getSurfaceNormalDirection(tangent, surfaceSideDirection);
+    const currentWidth = getTaperedWidth(params, u);
+    const vertex = centerPoints[i].clone().addScaledVector(surfaceSideDirection, (v - 0.5) * currentWidth);
+    vertex.addScaledVector(surfaceNormalDir, Math.sin(Math.PI * v) * currentWidth * 0.5 * liftAmount);
+    return vertex;
+  }, crossMesh ? 2 : 1);
+}
+
+// --- Plane ---
+function generatePlaneMesh(params, crossMesh = false) {
+  const { lengthSegments, widthSegments } = getSegmentCounts(params);
+  const halfLength = params.length / 2;
+  const liftAmount = getTopCurveAmount(params);
+  return createGridGeometry(lengthSegments, widthSegments, (u, v, _i, _j, surfaceIndex) => {
+    const currentWidth = getTaperedWidth(params, u);
+    const sideOffset = (0.5 - v) * currentWidth;
+    const normalOffset = Math.sin(Math.PI * v) * currentWidth * 0.5 * liftAmount;
+    if (surfaceIndex === 1) return new THREE.Vector3(normalOffset, THREE.MathUtils.lerp(-halfLength, halfLength, u), sideOffset);
+    return new THREE.Vector3(sideOffset, THREE.MathUtils.lerp(-halfLength, halfLength, u), normalOffset);
+  }, crossMesh ? 2 : 1);
+}
+
+// --- Flat Ring ---
+function generateFlatRingMesh(params, crossMesh = false) {
+  const radialSegments = Math.max(3, Math.floor(params.divisions));
+  const widthSegments = Math.max(1, Math.floor(params.widthDivisions));
+  const outerRadius = Math.max(params.length * 0.5, params.thickness, 0.001);
+  const innerRadius = Math.max(outerRadius - params.thickness, 0.001);
+  const liftAmount = getTopCurveAmount(params);
+  const spreadAmount = Math.max(0, params.spread);
+  return createGridGeometry(radialSegments, widthSegments, (u, v, _i, _j, surfaceIndex) => {
+    const angle = u * Math.PI * 2 + params.twist * Math.PI * v;
+    const radialDirection = new THREE.Vector3(Math.cos(angle), Math.sin(angle), 0);
+    const radius = THREE.MathUtils.lerp(outerRadius, innerRadius, v);
+    const innerEdgeProfile = v;
+    const z = Math.sin(Math.PI * v) * params.thickness * 0.5 * liftAmount + innerEdgeProfile * params.thickness * spreadAmount;
+    if (surfaceIndex === 1) {
+      const centerRadius = (outerRadius + innerRadius) * 0.5;
+      const sideOffset = (0.5 - v) * params.thickness;
+      return radialDirection.clone().multiplyScalar(centerRadius + z).setZ(sideOffset);
+    }
+    return new THREE.Vector3(radialDirection.x * radius, radialDirection.y * radius, z);
+  }, crossMesh ? 2 : 1);
+}
+
+// --- Sphere ---
+function generateSphereMesh(params) {
+  const latitudeSegments = Math.max(2, Math.floor(params.divisions));
+  const longitudeSegments = Math.max(8, Math.floor(params.widthDivisions * 4));
+  const radius = Math.max(params.length * 0.5, 0.001);
+  const yClipAmount = THREE.MathUtils.clamp(params.yClip, 0, 1);
+  const maxTheta = THREE.MathUtils.lerp(Math.PI, 0.001, yClipAmount);
+  const geometry = createGridGeometry(latitudeSegments, longitudeSegments, (u, v) => {
+    const theta = u * maxTheta;
+    const phi = -v * Math.PI * 2 + (1 - u) * params.twist * Math.PI;
+    const sinTheta = Math.sin(theta);
+    return new THREE.Vector3(Math.cos(phi) * sinTheta * radius, Math.cos(theta) * radius, Math.sin(phi) * sinTheta * radius);
+  });
+  rotateUVs180(geometry);
+  return geometry;
+}
+
+// --- Hemisphere ---
+function generateHemisphereMesh(params) {
+  const latitudeSegments = Math.max(2, Math.floor(params.divisions));
+  const longitudeSegments = Math.max(8, Math.floor(params.widthDivisions * 4));
+  const radius = Math.max(params.length * 0.5, 0.001);
+  const geometry = createGridGeometry(latitudeSegments, longitudeSegments, (u, v) => {
+    const theta = u * Math.PI * 0.5;
+    const phi = -v * Math.PI * 2 + (1 - u) * params.twist * Math.PI;
+    const sinTheta = Math.sin(theta);
+    return new THREE.Vector3(Math.cos(phi) * sinTheta * radius, Math.cos(theta) * radius, Math.sin(phi) * sinTheta * radius);
+  });
+  rotateUVs180(geometry);
+  return geometry;
+}
+
+// --- Z Hemisphere ---
+function generateZHemisphereMesh(params) {
+  const latitudeSegments = Math.max(2, Math.floor(params.divisions));
+  const longitudeSegments = Math.max(8, Math.floor(params.widthDivisions * 4));
+  const radius = Math.max(params.length * 0.5, 0.001);
+  const yClipAmount = THREE.MathUtils.clamp(params.yClip, 0, 1);
+  const maxTheta = THREE.MathUtils.lerp(Math.PI, 0.001, yClipAmount);
+  const geometry = createGridGeometry(latitudeSegments, longitudeSegments, (u, v) => {
+    const theta = u * maxTheta;
+    const phi = -Math.PI - v * Math.PI;
+    const sinTheta = Math.sin(theta);
+    return new THREE.Vector3(Math.cos(phi) * sinTheta * radius, Math.cos(theta) * radius, Math.sin(phi) * sinTheta * radius);
+  });
+  rotateUVs180(geometry);
+  return geometry;
+}
+
+// --- Open Cylinder ---
+function generateOpenCylinderMesh(params, liftDirection = 1) {
+  const heightSegments = Math.max(1, Math.floor(params.divisions));
+  const radialSegments = Math.max(8, Math.floor(params.widthDivisions * 4));
+  const sizeScale = 2;
+  const halfHeight = (params.length * sizeScale) / 2;
+  const tubeRadius = Math.max(params.thickness * sizeScale * 0.5, 0.001);
+  const curveAmount = THREE.MathUtils.clamp(params.curve / 2, -1, 1);
+  const liftAmount = getTopCurveAmount(params);
+  const spreadAmount = Math.max(0, params.spread);
+  const waveCount = Math.max(1, params.waveCount);
+  const waveOffsetPhase = getSeededPhaseOffset(params.seed);
+  return createGridGeometry(heightSegments, radialSegments, (u, v) => {
+    const phi = v * Math.PI * 2 + u * params.twist * Math.PI;
+    const sideCurveProfile = Math.sin(Math.PI * u);
+    const waveOffset = waveCount <= 1 ? 0 : Math.sin(Math.PI * 2 * waveCount * u - Math.PI * 0.5 + waveOffsetPhase) * tubeRadius * 0.16;
+    const verticalScale = THREE.MathUtils.lerp(1, 1 + spreadAmount, u);
+    const radiusScale = 1 + (curveAmount + liftAmount * liftDirection) * sideCurveProfile * 2;
+    const currentRadius = Math.max(tubeRadius * verticalScale * radiusScale + waveOffset, 0.001);
+    return new THREE.Vector3(Math.cos(phi) * currentRadius, THREE.MathUtils.lerp(-halfHeight, halfHeight, u), Math.sin(phi) * currentRadius);
+  });
+}
+
+// --- Arc ---
+function generateArcMesh(params, crossMesh = false) {
+  const { lengthSegments, widthSegments } = getSegmentCounts(params);
+  const curveAmount = getCurveAmount(params);
+  const liftAmount = getTopCurveAmount(params);
+  const spreadAmount = Math.max(0, params.spread);
+  if (curveAmount <= 0.0001) {
+    const halfLength = params.length / 2;
+    return createGridGeometry(lengthSegments, widthSegments, (u, v, _i, _j, surfaceIndex) => {
+      const currentWidth = getTaperedWidth(params, u);
+      const sideOffset = (v - 0.5) * currentWidth;
+      const normalOffset = Math.sin(Math.PI * v) * currentWidth * 0.5 * liftAmount + (1 - v) * currentWidth * spreadAmount;
+      if (surfaceIndex === 1) return new THREE.Vector3(THREE.MathUtils.lerp(-halfLength, halfLength, u), ARC_VERTICAL_OFFSET + normalOffset, sideOffset);
+      return new THREE.Vector3(THREE.MathUtils.lerp(-halfLength, halfLength, u), sideOffset + ARC_VERTICAL_OFFSET, normalOffset);
+    }, crossMesh ? 2 : 1);
+  }
+  const arcAngle = curveAmount * Math.PI * 2;
+  const outerRadius = Math.max(params.length / arcAngle + 1, params.thickness, 0.001);
+  const thicknessFillAmount = THREE.MathUtils.clamp((params.thickness - 0.1) / 1.9, 0, 1);
+  const taperAmount = Math.max(THREE.MathUtils.clamp(params.taper, 0, 1), THREE.MathUtils.clamp(params.endTaper ?? params.taper, 0, 1));
+  return createGridGeometry(lengthSegments, widthSegments, (u, v, _i, _j, surfaceIndex) => {
+    const angle = THREE.MathUtils.lerp(-arcAngle / 2, arcAngle / 2, u);
+    const radialDirection = new THREE.Vector3(Math.sin(angle), Math.cos(angle), 0);
+    const currentWidth = getTaperedWidth(params, u);
+    const centerTaperProfile = 1 - taperAmount * 0.5;
+    const arcTaperProfile = getTaperProfile(params, u) * centerTaperProfile;
+    const radialWidth = THREE.MathUtils.lerp(currentWidth, outerRadius, thicknessFillAmount);
+    const taperedRadialWidth = radialWidth * arcTaperProfile;
+    const currentRadius = Math.max(0, outerRadius - (1 - v) * taperedRadialWidth);
+    const normalOffset = Math.sin(Math.PI * v) * currentWidth * 0.5 * liftAmount + (1 - v) * currentWidth * spreadAmount * arcTaperProfile;
+    if (surfaceIndex === 1) {
+      const centerRadius = Math.max(0, outerRadius - taperedRadialWidth * 0.5);
+      const sideOffset = (0.5 - v) * taperedRadialWidth;
+      const vertex = radialDirection.clone().multiplyScalar(centerRadius + normalOffset);
+      vertex.y -= outerRadius; vertex.y += ARC_VERTICAL_OFFSET; vertex.z = -sideOffset;
+      return vertex;
+    }
+    const vertex = radialDirection.multiplyScalar(currentRadius);
+    vertex.y -= outerRadius; vertex.y += ARC_VERTICAL_OFFSET; vertex.z = normalOffset;
+    return vertex;
+  }, crossMesh ? 2 : 1);
+}
+
+// --- Beam Dome (simplified) ---
+function generateBeamDomeMesh(params) {
+  const capSegments = Math.max(1, Math.floor(params.divisions));
+  const cylinderSegments = Math.max(1, Math.floor(params.cylinderDivisions ?? 2));
+  const radialSegments = Math.max(8, Math.floor(params.widthDivisions * 4));
+  const radius = Math.max(params.thickness * 0.5, 0.001);
+  const baseCylinderHeight = Math.max(params.length - radius, radius * 0.1);
+  const cylinderScale = THREE.MathUtils.clamp(params.cylinderScale, 0, 1);
+  const cylinderHeight = baseCylinderHeight * cylinderScale;
+  const capBaseY = (baseCylinderHeight - radius) / 2;
+  const bottomY = capBaseY - cylinderHeight;
+  const capTipY = capBaseY + radius;
+  const totalUvLength = baseCylinderHeight + radius;
+  const frontCapStartRatio = baseCylinderHeight / totalUvLength;
+  const uRows = [];
+  for (let i = 0; i <= cylinderSegments; i++) uRows.push((frontCapStartRatio * i) / cylinderSegments);
+  for (let i = 1; i <= capSegments; i++) uRows.push(frontCapStartRatio + ((1 - frontCapStartRatio) * i) / capSegments);
+
+  const geometry = createGridGeometryFromURows(uRows, radialSegments, (u, v) => {
+    const phi = v * Math.PI * 2;
+    let currentRadius = radius;
+    let y;
+    if (u > frontCapStartRatio) {
+      const capU = (u - frontCapStartRatio) / Math.max(1 - frontCapStartRatio, 0.0001);
+      const capAngle = capU * Math.PI * 0.5;
+      currentRadius *= Math.cos(capAngle);
+      y = capBaseY + Math.sin(capAngle) * radius;
+    } else {
+      const cylinderU = u / Math.max(frontCapStartRatio, 0.0001);
+      y = THREE.MathUtils.lerp(bottomY, capBaseY, THREE.MathUtils.clamp(cylinderU, 0, 1));
+    }
+    currentRadius = Math.max(currentRadius, 0.001);
+    const vertex = new THREE.Vector3(Math.cos(phi) * currentRadius, y, Math.sin(phi) * currentRadius);
+    vertex.y -= capTipY;
+    vertex.applyAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI * -0.5);
+    vertex.applyAxisAngle(new THREE.Vector3(0, 0, 1), (1 - u) * params.twist * Math.PI);
+    return vertex;
+  });
+  rotateUVs180(geometry);
+  return geometry;
+}
+
+// --- Tornado / Rising Spiral Ribbon ---
+function generateRisingSpiralRibbonMesh(params, liftDirection = 1, crossMesh = false) {
+  const { lengthSegments, widthSegments } = getSegmentCounts(params);
+  const halfHeight = params.length / 2;
+  const curveAmount = getCurveAmount(params);
+  const liftAmount = getTopCurveAmount(params) * liftDirection;
+  const spreadAmount = Math.max(0, params.spread);
+  const turns = Math.max(0.25, params.waveCount) * THREE.MathUtils.lerp(0.5, 1.5, curveAmount);
+  const baseRadius = Math.max(params.thickness * 0.2, params.length * 0.025, 0.001);
+  const topRadius = baseRadius + params.length * THREE.MathUtils.lerp(0.08, 0.28, curveAmount) * (1 + spreadAmount);
+  const centerPoints = [];
+  for (let i = 0; i <= lengthSegments; i++) {
+    const u = i / lengthSegments;
+    const angle = u * Math.PI * 2 * turns;
+    const radius = THREE.MathUtils.lerp(baseRadius, topRadius, u);
+    const y = THREE.MathUtils.lerp(-halfHeight, halfHeight, u);
+    centerPoints.push(new THREE.Vector3(Math.cos(angle) * radius, y, Math.sin(angle) * radius));
+  }
+  return createGridGeometry(lengthSegments, widthSegments, (u, v, i, _j, surfaceIndex) => {
+    const tangent = getPolylineTangent(centerPoints, i);
+    const radialDirection = getHorizontalRadialDirection(centerPoints[i]);
+    const sideDirection = getSurfaceSideDirection(tangent, radialDirection);
+    const normalDirection = getSurfaceNormalDirection(tangent, sideDirection);
+    const twistRotation = new THREE.Quaternion().setFromAxisAngle(tangent, (u - 0.5) * Math.PI * params.twist);
+    const twistedSideDirection = sideDirection.clone().applyQuaternion(twistRotation);
+    const twistedNormalDirection = normalDirection.clone().applyQuaternion(twistRotation);
+    const surfaceSideDirection = surfaceIndex === 0 ? twistedSideDirection : twistedNormalDirection;
+    const surfaceNormalDir = surfaceIndex === 0 ? twistedNormalDirection : getSurfaceNormalDirection(tangent, surfaceSideDirection);
+    const currentWidth = getTaperedWidth(params, u);
+    const vertex = centerPoints[i].clone().addScaledVector(surfaceSideDirection, (v - 0.5) * currentWidth);
+    vertex.addScaledVector(surfaceNormalDir, Math.sin(Math.PI * v) * currentWidth * 0.5 * liftAmount);
+    return vertex;
+  }, crossMesh ? 2 : 1);
+}
+
+// --- Tornado / Cylinder Spiral Ribbon ---
+function generateCylinderSpiralRibbonMesh(params, liftDirection = 1, crossMesh = false) {
+  const { lengthSegments, widthSegments } = getSegmentCounts(params);
+  const halfHeight = params.length / 2;
+  const curveAmount = getCurveAmount(params);
+  const liftAmount = getTopCurveAmount(params) * liftDirection;
+  const spreadAmount = Math.max(0, params.spread);
+  const turns = Math.max(0.25, params.waveCount);
+  const baseRadius = Math.max(params.length * THREE.MathUtils.lerp(0.08, 0.24, curveAmount), params.thickness * 0.75, 0.001);
+  const centerPoints = [];
+  for (let i = 0; i <= lengthSegments; i++) {
+    const u = i / lengthSegments;
+    const angle = u * Math.PI * 2 * turns;
+    const radius = baseRadius * (1 + spreadAmount * u);
+    const y = THREE.MathUtils.lerp(-halfHeight, halfHeight, u);
+    centerPoints.push(new THREE.Vector3(Math.cos(angle) * radius, y, Math.sin(angle) * radius));
+  }
+  return createGridGeometry(lengthSegments, widthSegments, (u, v, i, _j, surfaceIndex) => {
+    const tangent = getPolylineTangent(centerPoints, i);
+    const radialDirection = getHorizontalRadialDirection(centerPoints[i]);
+    const surfaceNormalDir = getSurfaceSideDirection(tangent, radialDirection);
+    const sideDirection = getSideDirectionForSurfaceNormal(tangent, surfaceNormalDir);
+    const twistRotation = new THREE.Quaternion().setFromAxisAngle(tangent, (u - 0.5) * Math.PI * params.twist);
+    const twistedSideDirection = sideDirection.clone().applyQuaternion(twistRotation);
+    const twistedNormalDirection = surfaceNormalDir.clone().applyQuaternion(twistRotation);
+    const crossSurfaceSideDirection = surfaceIndex === 0 ? twistedSideDirection : twistedNormalDirection;
+    const crossSurfaceNormalDirection = surfaceIndex === 0 ? twistedNormalDirection : getSurfaceNormalDirection(tangent, crossSurfaceSideDirection);
+    const currentWidth = getTaperedWidth(params, u);
+    const sideOff = (surfaceIndex === 1 ? 0.5 - v : v - 0.5) * currentWidth;
+    const vertex = centerPoints[i].clone().addScaledVector(crossSurfaceSideDirection, sideOff);
+    vertex.addScaledVector(crossSurfaceNormalDirection, Math.sin(Math.PI * v) * currentWidth * 0.5 * liftAmount);
+    return vertex;
+  }, crossMesh ? 2 : 1);
+}
+
+// --- Arc Ribbon ---
+function generateArcRibbonMesh(params, liftDirection = 1, crossMesh = false) {
+  const { lengthSegments, widthSegments } = getSegmentCounts(params);
+  const curveAmount = getCurveAmount(params);
+  const liftAmount = getTopCurveAmount(params) * liftDirection;
+  if (curveAmount <= 0.0001) {
+    const halfLength = params.length / 2;
+    return createGridGeometry(lengthSegments, widthSegments, (u, v) => {
+      const currentWidth = getTaperedWidth(params, u);
+      const sideOffset = (v - 0.5) * currentWidth;
+      const normalOffset = Math.sin(Math.PI * v) * currentWidth * 0.5 * liftAmount;
+      return new THREE.Vector3(THREE.MathUtils.lerp(-halfLength, halfLength, u), ARC_VERTICAL_OFFSET + sideOffset, normalOffset);
+    }, crossMesh ? 2 : 1);
+  }
+  const arcAngle = curveAmount * Math.PI * 2;
+  const outerRadius = Math.max(params.length / arcAngle + 1, params.thickness, 0.001);
+  const thicknessFillAmount = THREE.MathUtils.clamp((params.thickness - 0.1) / 1.9, 0, 1);
+  const taperAmount = Math.max(THREE.MathUtils.clamp(params.taper, 0, 1), THREE.MathUtils.clamp(params.endTaper ?? params.taper, 0, 1));
+  return createGridGeometry(lengthSegments, widthSegments, (u, v) => {
+    const angle = THREE.MathUtils.lerp(-arcAngle / 2, arcAngle / 2, u);
+    const radialDirection = new THREE.Vector3(Math.sin(angle), Math.cos(angle), 0);
+    const currentWidth = getTaperedWidth(params, u);
+    const centerTaperProfile = 1 - taperAmount * 0.5;
+    const arcTaperProfile = getTaperProfile(params, u) * centerTaperProfile;
+    const radialWidth = THREE.MathUtils.lerp(currentWidth, outerRadius, thicknessFillAmount);
+    const taperedRadialWidth = radialWidth * arcTaperProfile;
+    const centerRadius = Math.max(0, outerRadius - taperedRadialWidth * 0.5);
+    const sideOffset = (v - 0.5) * taperedRadialWidth;
+    const normalOffset = Math.sin(Math.PI * v) * currentWidth * 0.5 * liftAmount;
+    const vertex = radialDirection.clone().multiplyScalar(centerRadius);
+    vertex.y -= outerRadius; vertex.y += ARC_VERTICAL_OFFSET;
+    vertex.addScaledVector(radialDirection, sideOffset);
+    vertex.z = normalOffset;
+    return vertex;
+  }, crossMesh ? 2 : 1);
+}
+
+function rotateUVs180(geometry) {
+  const uvAttribute = geometry.getAttribute('uv');
+  if (!uvAttribute) return;
+  for (let i = 0; i < uvAttribute.count; i++) uvAttribute.setXY(i, 1 - uvAttribute.getX(i), 1 - uvAttribute.getY(i));
+  uvAttribute.needsUpdate = true;
+}
+
+// --- Combine geometries ---
+function combineOppositeFacingGeometries(front, back) {
+  const fp = front.getAttribute('position'), bp = back.getAttribute('position');
+  const fu = front.getAttribute('uv'), bu = back.getAttribute('uv');
+  const fi = front.index, bi = back.index;
+  const positions = [], uvs = [], indices = [];
+  for (let i = 0; i < fp.count; i++) { positions.push(fp.getX(i), fp.getY(i), fp.getZ(i)); if(fu) uvs.push(fu.getX(i), fu.getY(i)); }
+  for (let i = 0; i < bp.count; i++) { positions.push(bp.getX(i), bp.getY(i), bp.getZ(i)); if(bu) uvs.push(bu.getX(i), bu.getY(i)); }
+  if (fi) for (let i = 0; i < fi.count; i++) indices.push(fi.getX(i));
+  const offset = fp.count;
+  if (bi) for (let i = 0; i < bi.count; i += 3) indices.push(offset + bi.getX(i), offset + bi.getX(i+2), offset + bi.getX(i+1));
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+  if (fu && bu) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
+  g.setIndex(new THREE.BufferAttribute(new Uint32Array(indices), 1));
+  g.computeVertexNormals();
+  return g;
+}
+
+// --- Main Generator ---
+function generateEffectMesh(meshType, params) {
+  switch (meshType) {
+    case 'ribbon': return generateRibbonMesh(params);
+    case 'lightningRibbon': return generateLightningRibbonMesh(params);
+    case 'arc': return generateArcMesh(params);
+    case 'arcRibbon': return generateArcRibbonMesh(params);
+    case 'risingSpiralRibbon': return generateRisingSpiralRibbonMesh(params);
+    case 'cylinderSpiralRibbon': return generateCylinderSpiralRibbonMesh(params);
+    case 'plane': return generatePlaneMesh(params);
+    case 'flatRing': return generateFlatRingMesh(params);
+    case 'sphere': return generateSphereMesh(params);
+    case 'hemisphere': return generateHemisphereMesh(params);
+    case 'zHemisphere': return generateZHemisphereMesh(params);
+    case 'openCylinder': return generateOpenCylinderMesh(params);
+    case 'beamDome': return generateBeamDomeMesh(params);
+    case 'slash': default:
+      return generateSlashMesh(params.divisions, params.widthDivisions, params.thickness, params.length, params.curve, params.topCurve, params.taper, params.endTaper, params.twist, params.spread);
+  }
+}
+
+// ============================================================
+// MESH TYPE TEMPLATES
+// ============================================================
+const MESH_TYPES = [
+  { value: 'slash', label: 'Slash / Straight', ja: 'スラッシュ/直線' },
+  { value: 'arc', label: 'Slash / Arc', ja: 'スラッシュ/円弧' },
+  { value: 'openCylinder', label: 'Shockwave / Cylinder', ja: '衝撃波/円柱' },
+  { value: 'arcRibbon', label: 'Ribbon / Curve', ja: 'リボン/カーブ' },
+  { value: 'ribbon', label: 'Ribbon / Wave', ja: 'リボン/波型' },
+  { value: 'lightningRibbon', label: 'Ribbon / Lightning', ja: 'リボン/稲妻' },
+  { value: 'risingSpiralRibbon', label: 'Tornado / Ribbon', ja: '竜巻/リボン' },
+  { value: 'cylinderSpiralRibbon', label: 'Tornado / Cylinder', ja: '竜巻/円柱' },
+  { value: 'plane', label: 'Plane', ja: '平面' },
+  { value: 'flatRing', label: 'Ring', ja: 'リング' },
+  { value: 'sphere', label: 'Sphere', ja: '球' },
+  { value: 'hemisphere', label: 'Hemisphere Y', ja: '半球Y' },
+  { value: 'zHemisphere', label: 'Hemisphere Z', ja: '半球Z' },
+  { value: 'beamDome', label: 'Beam', ja: 'ビーム' },
+];
+
+const DEFAULT_PARAMS = {
+  slash: { divisions:12, widthDivisions:2, thickness:0.5, length:3, curve:0.8, topCurve:0.2, taper:0.35, endTaper:0.35, spread:0, twist:0, waveCount:1, seed:0, yClip:0, cylinderScale:1 },
+  arc: { divisions:12, widthDivisions:2, thickness:0.8, length:1.5, curve:1.1, topCurve:0.3, taper:0, endTaper:0, spread:0.1, twist:0, waveCount:1, seed:0, yClip:0, cylinderScale:1 },
+  openCylinder: { divisions:2, widthDivisions:12, thickness:1, length:0.3, curve:0, topCurve:0, taper:0, endTaper:0, spread:0.5, twist:0, waveCount:1, seed:0, yClip:0, cylinderScale:1 },
+  arcRibbon: { divisions:12, widthDivisions:2, thickness:0.2, length:1.5, curve:1, topCurve:0, taper:0, endTaper:0, spread:0, twist:0.5, waveCount:1, seed:0, yClip:0, cylinderScale:1 },
+  ribbon: { divisions:24, widthDivisions:2, thickness:0.35, length:4, curve:0.8, topCurve:0.2, taper:0.15, endTaper:0.15, spread:0, twist:0, waveCount:1, seed:0, yClip:0, cylinderScale:1 },
+  lightningRibbon: { divisions:24, widthDivisions:1, thickness:0.22, length:5, curve:1.4, topCurve:0, taper:0.75, endTaper:0.75, spread:0.25, twist:0, waveCount:5, seed:0, yClip:0, cylinderScale:1 },
+  risingSpiralRibbon: { divisions:32, widthDivisions:2, thickness:0.35, length:5, curve:1.2, topCurve:0.2, taper:0.25, endTaper:0.25, spread:0.7, twist:0.4, waveCount:3, seed:0, yClip:0, cylinderScale:1 },
+  cylinderSpiralRibbon: { divisions:32, widthDivisions:2, thickness:0.35, length:5, curve:1, topCurve:0, taper:0, endTaper:0, spread:0, twist:0, waveCount:3, seed:0, yClip:0, cylinderScale:1 },
+  plane: { divisions:1, widthDivisions:1, thickness:2, length:2, curve:0, topCurve:0, taper:0, endTaper:0, spread:0, twist:0, waveCount:1, seed:0, yClip:0, cylinderScale:1 },
+  flatRing: { divisions:32, widthDivisions:1, thickness:0.5, length:3, curve:0, topCurve:0, taper:0, endTaper:0, spread:0, twist:0, waveCount:1, seed:0, yClip:0, cylinderScale:1 },
+  sphere: { divisions:16, widthDivisions:4, thickness:1, length:2, curve:0, topCurve:0, taper:0, endTaper:0, spread:0, twist:0, waveCount:1, seed:0, yClip:0, cylinderScale:1 },
+  hemisphere: { divisions:12, widthDivisions:4, thickness:1, length:2, curve:0, topCurve:0, taper:0, endTaper:0, spread:0, twist:0, waveCount:1, seed:0, yClip:0, cylinderScale:1 },
+  zHemisphere: { divisions:12, widthDivisions:4, thickness:1, length:2, curve:0, topCurve:0, taper:0, endTaper:0, spread:0, twist:0, waveCount:1, seed:0, yClip:0, cylinderScale:1 },
+  beamDome: { divisions:5, widthDivisions:8, thickness:1, length:4, curve:0, topCurve:0, taper:0, endTaper:0, spread:0, twist:0, waveCount:1, seed:0, yClip:0, cylinderScale:1, cylinderDivisions:2 },
+};
+
+// ============================================================
+// APP STATE
+// ============================================================
+let currentMeshType = 'slash';
+let params = { ...DEFAULT_PARAMS.slash };
+let wireframe = true;
+let showUV = false;
+let mirrorZ = false;
+let doubleSided = false;
+let crossMesh = false;
+let uvRotation = 0;
+let language = 'ja';
+
+// ============================================================
+// THREE.JS SETUP
+// ============================================================
+const viewport = document.getElementById('viewport');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1a1a1a);
+const camera = new THREE.PerspectiveCamera(75, viewport.clientWidth / viewport.clientHeight, 0.1, 1000);
+camera.position.set(3, 1, 3);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(viewport.clientWidth, viewport.clientHeight);
+renderer.setPixelRatio(window.devicePixelRatio);
+viewport.appendChild(renderer.domElement);
+
+const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+scene.add(ambientLight);
+const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+directionalLight.position.set(5, 5, 5);
+scene.add(directionalLight);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.rotateSpeed = 0.8;
+controls.minDistance = 2;
+controls.maxDistance = 12;
+
+let meshGroup = new THREE.Group();
+scene.add(meshGroup);
+
+function applyUVRotation(geometry, rotation) {
+  const uvAttribute = geometry.getAttribute('uv');
+  if (!uvAttribute) return;
+  const normalizedRotation = ((rotation % 360) + 360) % 360;
+  for (let i = 0; i < uvAttribute.count; i++) {
+    const u = uvAttribute.getX(i), v = uvAttribute.getY(i);
+    let ru = u, rv = v;
+    switch (normalizedRotation) {
+      case 90: ru = 1 - v; rv = u; break;
+      case 180: ru = 1 - u; rv = 1 - v; break;
+      case 270: ru = v; rv = 1 - u; break;
+    }
+    uvAttribute.setXY(i, ru, rv);
+  }
+  uvAttribute.needsUpdate = true;
+}
+
+function createZMirroredGeometry(source) {
+  const sp = source.getAttribute('position'), su = source.getAttribute('uv'), si = source.index;
+  const vc = sp.count, positions = [], uvs = [], indices = [];
+  for (let i = 0; i < vc; i++) { positions.push(sp.getX(i), sp.getY(i), sp.getZ(i)); if(su) uvs.push(su.getX(i), su.getY(i)); }
+  for (let i = 0; i < vc; i++) { positions.push(sp.getX(i), sp.getY(i), -sp.getZ(i)); if(su) uvs.push(su.getX(i), su.getY(i)); }
+  if (si) { for (let i = 0; i < si.count; i += 3) { indices.push(si.getX(i), si.getX(i+1), si.getX(i+2)); indices.push(vc+si.getX(i), vc+si.getX(i+2), vc+si.getX(i+1)); } }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+  if(su) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
+  g.setIndex(new THREE.BufferAttribute(new Uint32Array(indices), 1));
+  g.computeVertexNormals();
+  return g;
+}
+
+function rebuildMesh() {
+  while (meshGroup.children.length) {
+    const child = meshGroup.children[0];
+    meshGroup.remove(child);
+    if (child.geometry) child.geometry.dispose();
+    if (child.material) child.material.dispose();
+  }
+
+  let geometry;
+  if (doubleSided) {
+    const front = generateEffectMesh(currentMeshType, params);
+    const back = generateEffectMesh(currentMeshType, { ...params });
+    // For double-sided, generate with liftDirection=-1 for back - simplified approach
+    geometry = combineOppositeFacingGeometries(front, front.clone());
+    front.dispose();
+  } else {
+    geometry = generateEffectMesh(currentMeshType, params);
+  }
+
+  if (mirrorZ) {
+    const mirrored = createZMirroredGeometry(geometry);
+    geometry.dispose();
+    geometry = mirrored;
+  }
+
+  applyUVRotation(geometry, uvRotation + 270);
+
+  const frontMat = new THREE.MeshPhongMaterial({ color: 0x00ff88, emissive: 0x00aa44, side: THREE.FrontSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+  const backMat = new THREE.MeshPhongMaterial({ color: 0xff4f8b, emissive: 0x66152d, side: THREE.BackSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+
+  const frontMesh = new THREE.Mesh(geometry, frontMat);
+  const backMesh = new THREE.Mesh(geometry, backMat);
+  meshGroup.add(frontMesh);
+  meshGroup.add(backMesh);
+
+  if (wireframe) {
+    const wireGeo = new THREE.WireframeGeometry(geometry);
+    const wireMat = new THREE.LineBasicMaterial({ color: 0x00ff88, depthTest: true, depthWrite: false });
+    const wireLines = new THREE.LineSegments(wireGeo, wireMat);
+    wireLines.renderOrder = 2;
+    meshGroup.add(wireLines);
+  }
+
+  // Update polygon count
+  const polyCount = geometry.index ? Math.floor(geometry.index.count / 3) : Math.floor(geometry.getAttribute('position').count / 3);
+  document.getElementById('polygon-count').textContent = `${polyCount.toLocaleString()} tris`;
+  document.getElementById('polygon-count').style.display = 'block';
+}
+
+// ============================================================
+// OBJ EXPORT
+// ============================================================
+function exportOBJ() {
+  const geo = meshGroup.children[0]?.geometry;
+  if (!geo) return;
+  const pos = geo.getAttribute('position');
+  const uv = geo.getAttribute('uv');
+  const idx = geo.index;
+  let obj = '# Effect Mesh Generator - OBJ Export\n';
+  for (let i = 0; i < pos.count; i++) obj += `v ${pos.getX(i).toFixed(6)} ${pos.getY(i).toFixed(6)} ${pos.getZ(i).toFixed(6)}\n`;
+  if (uv) for (let i = 0; i < uv.count; i++) obj += `vt ${uv.getX(i).toFixed(6)} ${(1 - uv.getY(i)).toFixed(6)}\n`;
+  if (idx) {
+    for (let i = 0; i < idx.count; i += 3) {
+      const a = idx.getX(i) + 1, b = idx.getX(i+1) + 1, c = idx.getX(i+2) + 1;
+      if (uv) obj += `f ${a}/${a} ${b}/${b} ${c}/${c}\n`;
+      else obj += `f ${a} ${b} ${c}\n`;
+    }
+  }
+  const blob = new Blob([obj], { type: 'text/plain' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = `${currentMeshType}-effect.obj`;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+// ============================================================
+// UI
+// ============================================================
+function buildUI() {
+  const panel = document.getElementById('control-panel');
+  const t = language === 'ja';
+  panel.innerHTML = `
+    <h2>${t ? 'メッシュ設定' : 'Mesh Settings'}</h2>
+    <div class="lang-switch">
+      <button class="lang-btn ${language==='ja'?'active':''}" onclick="window.setLang('ja')">日本語</button>
+      <button class="lang-btn ${language==='en'?'active':''}" onclick="window.setLang('en')">English</button>
+    </div>
+    <div class="control-group">
+      <label>${t ? 'メッシュタイプ' : 'Mesh Type'}</label>
+      <select id="meshTypeSelect">${MESH_TYPES.map(m => `<option value="${m.value}" ${m.value===currentMeshType?'selected':''}>${t?m.ja:m.label}</option>`).join('')}</select>
+    </div>
+    <div class="control-group"><label>${t?'分割数 X':'Divisions X'}</label><input type="range" id="divisions" min="1" max="64" value="${params.divisions}"><span class="value">${params.divisions}</span></div>
+    <div class="control-group"><label>${t?'分割数 Y':'Divisions Y'}</label><input type="range" id="widthDivisions" min="1" max="16" value="${params.widthDivisions}"><span class="value">${params.widthDivisions}</span></div>
+    <div class="control-group"><label>${t?'幅':'Width'}</label><input type="range" id="thickness" min="0.1" max="2" step="0.1" value="${params.thickness}"><span class="value">${params.thickness.toFixed(1)}</span></div>
+    <div class="control-group"><label>${t?'長さ':'Length'}</label><input type="range" id="length" min="0.1" max="10" step="0.1" value="${params.length}"><span class="value">${params.length.toFixed(1)}</span></div>
+    <div class="control-group"><label>${t?'カーブ':'Curve'}</label><input type="range" id="curve" min="0" max="2" step="0.1" value="${params.curve}"><span class="value">${params.curve.toFixed(1)}</span></div>
+    <div class="control-group"><label>${t?'ふくらみ':'Bulge'}</label><input type="range" id="topCurve" min="0" max="2" step="0.1" value="${params.topCurve}"><span class="value">${params.topCurve.toFixed(1)}</span></div>
+    <div class="control-group"><label>${t?'テーパー':'Taper'}</label><input type="range" id="taper" min="0" max="1" step="0.05" value="${params.taper}"><span class="value">${params.taper.toFixed(2)}</span></div>
+    <div class="control-group"><label>${t?'広がり':'Spread'}</label><input type="range" id="spread" min="0" max="3" step="0.05" value="${params.spread}"><span class="value">${params.spread.toFixed(2)}</span></div>
+    <div class="control-group"><label>${t?'ねじれ':'Twist'}</label><input type="range" id="twist" min="-2" max="2" step="0.1" value="${params.twist}"><span class="value">${params.twist.toFixed(1)}</span></div>
+    <div class="control-group"><label>${t?'波数':'Wave Count'}</label><input type="range" id="waveCount" min="1" max="8" step="0.25" value="${params.waveCount}"><span class="value">${params.waveCount.toFixed(2)}</span></div>
+    <div class="control-group"><label>${t?'シード':'Seed'}</label><input type="range" id="seed" min="0" max="999" step="1" value="${params.seed}"><span class="value">${params.seed}</span></div>
+    <div class="control-group"><label>Y Clip</label><input type="range" id="yClip" min="0" max="1" step="0.05" value="${params.yClip}"><span class="value">${params.yClip.toFixed(2)}</span></div>
+    <div class="control-group toggle-row"><span>${t?'ワイヤーフレーム':'Wireframe'}</span><button class="toggle-btn ${wireframe?'active':''}" id="toggleWireframe">${wireframe?(t?'オン':'ON'):(t?'オフ':'OFF')}</button></div>
+    <div class="control-group toggle-row"><span>${t?'Zミラー':'Mirror Z'}</span><button class="toggle-btn ${mirrorZ?'active':''}" id="toggleMirrorZ">${mirrorZ?(t?'オン':'ON'):(t?'オフ':'OFF')}</button></div>
+    <div class="control-group toggle-row"><span>${t?'両面':'Double Sided'}</span><button class="toggle-btn ${doubleSided?'active':''}" id="toggleDoubleSided">${doubleSided?(t?'オン':'ON'):(t?'オフ':'OFF')}</button></div>
+    <div class="control-group toggle-row"><span>${t?'クロスメッシュ':'Cross Mesh'}</span><button class="toggle-btn ${crossMesh?'active':''}" id="toggleCrossMesh">${crossMesh?(t?'オン':'ON'):(t?'オフ':'OFF')}</button></div>
+    <div class="control-group toggle-row"><span>UV ${t?'回転':'Rotate'}</span><button class="toggle-btn ${uvRotation!==0?'active':''}" id="toggleUVRotation">${uvRotation}°</button></div>
+    <div class="export-section">
+      <h3>${t?'エクスポート':'Export'}</h3>
+      <button class="export-btn" id="exportOBJ">${t?'OBJ形式でダウンロード':'Download OBJ'}</button>
+    </div>
+  `;
+
+  // Event bindings
+  document.getElementById('meshTypeSelect').onchange = (e) => {
+    currentMeshType = e.target.value;
+    params = { ...DEFAULT_PARAMS[currentMeshType] };
+    buildUI();
+    rebuildMesh();
+  };
+
+  const sliders = ['divisions','widthDivisions','thickness','length','curve','topCurve','taper','spread','twist','waveCount','seed','yClip'];
+  sliders.forEach(key => {
+    const el = document.getElementById(key);
+    if (el) el.oninput = (e) => {
+      const val = key === 'divisions' || key === 'widthDivisions' || key === 'seed' ? parseInt(e.target.value) : parseFloat(e.target.value);
+      params[key] = val;
+      if (key === 'taper') params.endTaper = val;
+      e.target.nextElementSibling.textContent = key === 'divisions' || key === 'widthDivisions' || key === 'seed' ? val : val.toFixed(key === 'thickness' || key === 'length' || key === 'curve' || key === 'topCurve' || key === 'twist' ? 1 : 2);
+      rebuildMesh();
+    };
+  });
+
+  document.getElementById('toggleWireframe').onclick = () => { wireframe = !wireframe; buildUI(); rebuildMesh(); };
+  document.getElementById('toggleMirrorZ').onclick = () => { mirrorZ = !mirrorZ; buildUI(); rebuildMesh(); };
+  document.getElementById('toggleDoubleSided').onclick = () => { doubleSided = !doubleSided; buildUI(); rebuildMesh(); };
+  document.getElementById('toggleCrossMesh').onclick = () => { crossMesh = !crossMesh; buildUI(); rebuildMesh(); };
+  document.getElementById('toggleUVRotation').onclick = () => { uvRotation = (uvRotation + 90) % 360; buildUI(); rebuildMesh(); };
+  document.getElementById('exportOBJ').onclick = exportOBJ;
+}
+
+window.setLang = (lang) => { language = lang; buildUI(); };
+
+// ============================================================
+// INIT & ANIMATION
+// ============================================================
+buildUI();
+rebuildMesh();
+
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+
+window.addEventListener('resize', () => {
+  camera.aspect = viewport.clientWidth / viewport.clientHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(viewport.clientWidth, viewport.clientHeight);
+});
+</script>
+</body>
+</html>
